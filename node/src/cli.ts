@@ -137,6 +137,9 @@ if (dockerFilesSha256) {
 // event on newer VMs. Fetched from the VM's /info endpoint automatically when
 // verifying via --vm; this flag is for offline (file-based) verification.
 const dstackAppIdFlag = getFlagValue("--dstack-app-id");
+// `--runtime-events <file>` supplies a saved /runtime-events response, needed
+// offline for VMs that measure their key provider.
+const runtimeEventsFile = getFlagValue("--runtime-events");
 // Opt-in proof-of-cloud (POSTs the CPU quote to the community trust-server
 // peers' /check_quote). Off by default across all verbs; pass --proof-of-cloud to enable.
 const checkPoc = getFlag("--proof-of-cloud");
@@ -202,7 +205,7 @@ Commands:
   --gpu <file|--vm url>             Verify an NVIDIA GPU attestation
   --resolve-version, -rv <file|--vm url>
                                     Resolve SecretVM version from TDX or AMD SEV-SNP quote
-  --verify-workload, -vw <file|--vm url> [--compose <file>] [--docker-files <tar> | --docker-files-sha256 <hex>] [--dstack-app-id <hex>]
+  --verify-workload, -vw <file|--vm url> [--compose <file>] [--docker-files <tar> | --docker-files-sha256 <hex>] [--dstack-app-id <hex>] [--runtime-events <file>]
                                     Verify workload against a docker-compose (fetched from VM if --vm).
                                     --docker-files accepts a path to the Dockerfiles archive; its SHA-256 is
                                     computed client-side. --docker-files-sha256 supplies the digest directly
@@ -210,6 +213,8 @@ Commands:
                                     appended to the kernel cmdline that feeds the launch measurement.
                                     --dstack-app-id supplies the dstack app-id (RTMR3's first event on newer
                                     VMs) for offline verification; fetched from /info automatically with --vm.
+                                    --runtime-events supplies a saved /runtime-events response, needed offline
+                                    when the VM measured its key provider; fetched automatically with --vm.
   --check-agent <id> --chain <name>
                                     Resolve and verify an ERC-8004 agent on-chain
   --agent <file>                    Verify an ERC-8004 agent from a metadata JSON file
@@ -396,6 +401,14 @@ try {
         /* no /info endpoint — fall back to the pre-dstack schema */
       }
     }
+    let runtimeEvents = runtimeEventsFile ? readFileSync(runtimeEventsFile, "utf8") : "";
+    if (!runtimeEvents && dstackAppId && vmUrl) {
+      try {
+        runtimeEvents = await fetchFromVm("runtime-events");
+      } catch {
+        /* no /runtime-events endpoint — no key-provider event */
+      }
+    }
     // Uses the shared dockerFilesInput parsed at the top. For TDX the digest
     // becomes RTMR3 log[2]; for SEV it is appended as
     // `docker_additional_files_hash=<hex>` to the kernel cmdline that feeds
@@ -405,12 +418,12 @@ try {
       // Step 1: cryptographic quote verification
       const quoteResult = await checkSevCpuAttestation(quoteData, product, reloadAmdKds, strict);
       if (raw) {
-        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId);
+        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId, runtimeEvents);
         console.log(JSON.stringify({ quote: quoteResult, workload: workloadResult }, null, 2));
         process.exit(quoteResult.valid && workloadResult.status === "authentic_match" ? 0 : 1);
       }
       if (json) {
-        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId);
+        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId, runtimeEvents);
         console.log(JSON.stringify({ quote: minimalJson(quoteResult), workload: workloadResult }, null, 2));
         process.exit(quoteResult.valid && workloadResult.status === "authentic_match" ? 0 : 1);
       }
@@ -419,7 +432,7 @@ try {
         process.exit(1);
       }
       // Workload verification — authoritative; also identifies VM version
-      const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId);
+      const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId, runtimeEvents);
       const src = dockerComposeSource(vmUrl);
       if (workloadResult.status === "authentic_match") {
         console.log(`✅ Authentic SecretVM confirmed: ${workloadResult.template_name} ${workloadResult.artifacts_ver} (${workloadResult.env})`);
@@ -445,12 +458,12 @@ try {
     } else {
       const quoteResult = await checkTdxCpuAttestation(quoteData);
       if (raw) {
-        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId);
+        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId, runtimeEvents);
         console.log(JSON.stringify({ quote: quoteResult, workload: workloadResult }, null, 2));
         process.exit(quoteResult.valid && workloadResult.status === "authentic_match" ? 0 : 1);
       }
       if (json) {
-        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId);
+        const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId, runtimeEvents);
         console.log(JSON.stringify({ quote: minimalJson(quoteResult), workload: workloadResult }, null, 2));
         process.exit(quoteResult.valid && workloadResult.status === "authentic_match" ? 0 : 1);
       }
@@ -458,7 +471,7 @@ try {
         console.log("🚫 Attestation doesn't belong to an authentic SecretVM");
         process.exit(1);
       }
-      const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId);
+      const workloadResult = await verifyWorkload(quoteData, composeData, dockerFilesInput, dstackAppId, runtimeEvents);
       console.log(formatWorkloadResult(workloadResult, vmUrl));
       if (showCompose) {
         console.log("\nDocker compose:");
@@ -643,6 +656,11 @@ try {
           ? "measured into this VM's RTMR3 and confirmed by the quote"
           : "reported by the VM but not proven by the attestation"),
     );
+    // Set only on a matching replay, so it is proven whenever the app-id is.
+    if (attested && report.workload?.key_provider) {
+      const { name, id } = report.workload.key_provider;
+      console.log(`key provider: ${name} ${id}`);
+    }
   }
 
   if (verbose) {

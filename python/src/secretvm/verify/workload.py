@@ -69,6 +69,35 @@ def _fetch_dstack_app_id(url: str) -> str:
         return ""
 
 
+def _extract_key_provider(runtime_events: Optional[str]) -> tuple:
+    """``(payload, {"name", "id"})`` of the ``key-provider`` event in a VM's
+    /runtime-events JSON, or ``(None, None)`` when there is no well-formed one.
+
+    Every other RTMR3 input is known to the verifier, so only this one is read
+    from the log. It is untrusted until a replay that includes it reproduces
+    the quote's RTMR3.
+    """
+    try:
+        event = next(e for e in json.loads(runtime_events or "") if e["event"] == "key-provider")
+        payload = base64.b64decode(event["payload"])
+        provider = json.loads(payload)
+        name, key_id = provider["name"], provider["id"]
+    except Exception:
+        return None, None  # no such event, or not an event log
+    if not isinstance(name, str) or not isinstance(key_id, str):
+        return None, None
+    return payload, {"name": name, "id": key_id}
+
+
+def _fetch_runtime_events(url: str) -> str:
+    """Best-effort fetch of /runtime-events; older VMs do not serve it."""
+    from .url import fetch_runtime_events
+    try:
+        return fetch_runtime_events(url)
+    except Exception:
+        return ""
+
+
 # ---------------------------------------------------------------------------
 # RTMR replay
 # ---------------------------------------------------------------------------
@@ -121,6 +150,7 @@ def _calculate_rtmr3(
     rootfs_data: str,
     docker_files_sha256: Optional[str] = None,
     dstack_app_id: Optional[str] = None,
+    key_provider_payload: Optional[bytes] = None,
 ) -> str:
     """Calculate expected RTMR3 from docker-compose, rootfs_data, and
     (optionally) a docker-files archive digest.
@@ -140,6 +170,7 @@ def _calculate_rtmr3(
       2. compose-hash      payload = SHA-256 of docker-compose bytes
       3. os-image-hash     payload = rootfs_data bytes
       4. docker-files-hash payload = SHA-256 of docker-files archive (when provided)
+      5. key-provider      payload = which KMS released the VM's keys (when provided)
     """
     compose_bytes = docker_compose if isinstance(docker_compose, bytes) else docker_compose.encode("utf-8")
     compose_sha256 = hashlib.sha256(compose_bytes)
@@ -155,6 +186,8 @@ def _calculate_rtmr3(
         ]
         if df_hex:
             log.append(_dstack_event_digest("docker-files-hash", _hex_to_bytes(df_hex)))
+        if key_provider_payload:
+            log.append(_dstack_event_digest("key-provider", key_provider_payload))
         return _replay_rtmr(log)
 
     # attest-tool extends the raw hash (padded to 48 by _replay_rtmr).
@@ -264,6 +297,7 @@ def verify_tdx_workload(
     docker_files: Optional[bytes] = None,
     docker_files_sha256: Optional[str] = None,
     dstack_app_id: Optional[str] = None,
+    runtime_events: Optional[str] = None,
 ) -> WorkloadResult:
     """Verify that a TDX quote was produced by a known SecretVM running the
     given docker-compose YAML.
@@ -289,6 +323,8 @@ def verify_tdx_workload(
         # from /info when the caller didn't already supply it.
         if dstack_app_id is None:
             dstack_app_id = _fetch_dstack_app_id(data_or_url)
+        if dstack_app_id and runtime_events is None:
+            runtime_events = _fetch_runtime_events(data_or_url)
     else:
         data = data_or_url
         if not docker_compose_yaml:
@@ -332,9 +368,10 @@ def verify_tdx_workload(
 
     # Try both the raw and HTML-extracted compose (old vs new attest-rest).
     compose_variants = _compose_candidates(docker_compose_yaml)
+    key_payload, key_provider = _extract_key_provider(runtime_events) if dstack_app_id else (None, None)
     for entry in candidates:
         for variant in compose_variants:
-            expected = _calculate_rtmr3(variant, entry["rootfs_data"], df_sha, dstack_app_id)
+            expected = _calculate_rtmr3(variant, entry["rootfs_data"], df_sha, dstack_app_id, key_payload)
             if expected == quote_rtmr3:
                 return WorkloadResult(
                     status="authentic_match",
@@ -342,6 +379,7 @@ def verify_tdx_workload(
                     vm_type=entry["vm_type"],
                     artifacts_ver=entry["artifacts_ver"],
                     env=entry["vm_type"],
+                    key_provider=key_provider,
                 )
 
     return WorkloadResult(
@@ -761,6 +799,7 @@ def verify_workload(
     docker_files: Optional[bytes] = None,
     docker_files_sha256: Optional[str] = None,
     dstack_app_id: Optional[str] = None,
+    runtime_events: Optional[str] = None,
 ) -> WorkloadResult:
     """Verify that a CPU quote was produced by a known SecretVM running the
     given docker-compose YAML.
@@ -784,13 +823,15 @@ def verify_workload(
         # dstack_app_id (RTMR3's first event on newer VMs) only affects TDX.
         if dstack_app_id is None:
             dstack_app_id = _fetch_dstack_app_id(data_or_url)
+        if dstack_app_id and runtime_events is None:
+            runtime_events = _fetch_runtime_events(data_or_url)
     else:
         data = data_or_url
         if not docker_compose_yaml:
             return WorkloadResult(status="not_authentic")
     quote_type = _detect_cpu_quote_type(data)
     if quote_type == "TDX":
-        return verify_tdx_workload(data, docker_compose_yaml, docker_files, docker_files_sha256, dstack_app_id)
+        return verify_tdx_workload(data, docker_compose_yaml, docker_files, docker_files_sha256, dstack_app_id, runtime_events)
     if quote_type == "SEV-SNP":
         return verify_sev_workload(data, docker_compose_yaml, docker_files, docker_files_sha256)
     return WorkloadResult(status="not_authentic")

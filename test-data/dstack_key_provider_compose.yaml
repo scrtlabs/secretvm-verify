@@ -1,0 +1,23 @@
+# Small CPU inference server for the S05 session on a TDX VM without a GPU.
+# The VM terminates TLS itself (tls_ports in its config), port 443 to 8080.
+services:
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:7a29ee87450829dc927eca94657029b1a62c951acadc4587c91a786b6e7a2c5a
+    command:
+      - --model-url
+      - https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf
+      - --alias
+      - smollm2-135m
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --ctx-size
+      - "2048"
+      - --parallel
+      - "1"
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+x-secretvm-kms-root-pubkey: 3059301306072a8648ce3d020106082a8648ce3d03010703420004c914b5ecf286cbf01855e45799f494a10ccb0248f2872714cab4261ca3c2d6b52fc79b802c9f318e9f1b1ae40d7a3f617448893d46e8e7cfe28b200bb9d11a84
+x-secretvm-kms-mr-aggregated: e6dca6b380f5623deed2dbefbd45af75aef4bffb459f82515bc45c4da37c2230

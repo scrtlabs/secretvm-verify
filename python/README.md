@@ -206,9 +206,11 @@ Looks up a quote in the SecretVM artifact registry. Returns the matching templat
 
 Auto-detects quote type and verifies that it was produced by a known SecretVM running the given docker-compose. The optional `docker_files` (raw bytes of the archive) or `docker_files_sha256` (hex digest) supports TDX VMs that bake a Dockerfiles archive into the image. SEV-SNP ignores these.
 
-#### `verify_tdx_workload(data, docker_compose_yaml, docker_files=None, docker_files_sha256=None)`
+#### `verify_tdx_workload(data, docker_compose_yaml, docker_files=None, docker_files_sha256=None, dstack_app_id=None, runtime_events=None)`
 
 TDX-specific workload verification. When `docker_files` or `docker_files_sha256` is provided, the SHA-256 of the archive is appended to the RTMR3 replay as `log[2]`.
+
+`v0.0.38-beta.4` and newer dstack VMs also measure a last event, `key-provider`, which names the KMS that released their keys. The verifier reads it from `GET /runtime-events`; for offline verification pass a saved response as `runtime_events`, with `dstack_app_id`. Everything else in that log is ignored, because the verifier already knows the other values. On a match the result carries `key_provider` (`name`, and `id`: for a dstack KMS, its root CA public key as hex DER). Verification accepts any KMS, so compare `id` with the one you expect. It is proven only when the whole verification passes, like `dstack_app_id`.
 
 #### `verify_sev_workload(data, docker_compose_yaml, docker_files=None, docker_files_sha256=None)`
 
@@ -226,6 +228,7 @@ Formats a `WorkloadResult` as a human-readable string.
 | `template_name` | `str \| None` | SecretVM template (e.g. `"small"`) |
 | `artifacts_ver` | `str \| None` | Artifacts version (e.g. `"v0.0.25"`) |
 | `env` | `str \| None` | Environment (e.g. `"prod"`) |
+| `key_provider` | `dict \| None` | `{"name", "id"}` of the KMS that released the keys; only on a match, when the VM measured it |
 
 ### ERC-8004 Agent Functions
 

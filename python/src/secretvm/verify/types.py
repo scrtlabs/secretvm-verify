@@ -64,6 +64,9 @@ class WorkloadResult:
     vm_type: Optional[str] = None
     artifacts_ver: Optional[str] = None
     env: Optional[str] = None
+    # {"name", "id"}; only on "authentic_match", when the VM measured which KMS
+    # released its keys. For a dstack KMS, id is its root CA public key (hex DER).
+    key_provider: Optional[dict] = None
 
 
 @dataclass

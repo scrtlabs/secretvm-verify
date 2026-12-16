@@ -49,6 +49,11 @@ def fetch_info(url: str) -> str:
     return fetch_vm_endpoint(url, "info")
 
 
+def fetch_runtime_events(url: str) -> str:
+    """Fetch the VM's RTMR3 event log (JSON list of ``{"event", "payload": base64}``)."""
+    return fetch_vm_endpoint(url, "runtime-events")
+
+
 def _extract_docker_compose(raw: str) -> str:
     """Legacy helper for old HTML-wrapped compose endpoints."""
     text = raw.strip()

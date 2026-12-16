@@ -17,7 +17,7 @@ export {
     formatWorkloadResult,
     extractDstackAppId,
 } from "./workload.js";
-export type { WorkloadResult, WorkloadStatus, DockerFilesInput } from "./workload.js";
+export type { WorkloadResult, WorkloadStatus, DockerFilesInput, KeyProvider } from "./workload.js";
 export {
     loadTdxRegistry,
     findMatchingArtifacts,
