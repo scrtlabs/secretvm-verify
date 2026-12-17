@@ -4,6 +4,13 @@ All notable changes to `secretvm-verify` (both the Node and Python packages) are
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-17
+
+### Added
+
+- **Support for VMs that measure their key provider.** From `v0.0.38-beta.4`, a dstack VM extends RTMR3 with a fifth event, `key-provider`, after a KMS releases its keys, so these VMs failed the workload check. The verifier now reads that event from `GET /runtime-events`, adds it to the replay and reports it as `key_provider` in the workload result. No other event is taken from the log, so a VM with a missing, extra or changed event still fails. Any KMS is accepted: compare `key_provider.id` with the one you expect. The Node CLI prints it and takes `--runtime-events <file>` for offline checks. Mirrored in Node and Python.
+- **Registry: TDX `v0.0.38-beta.4`** (`small`, `medium`, `large`; prod + dev) for one host.
+
 ### Fixed
 
 - **`report.dstack_app_id` is no longer reported as if it were attested.** The app-id is read from the VM's own `/info`, and it only becomes trustworthy when it is an input to a TDX RTMR3 replay that reproduces the quote. SEV-SNP has no app-id in its launch measurement (dstack KMS on AMD governs key release, not the measurement), so a `valid: true` SEV result proved nothing about it; the same held for any failed or mismatched TDX replay. Both SDKs now emit `report.dstack_app_id_verified` alongside the value — `true` only when `cpu_quote_verified`, `tls_binding_verified` and `workload_binding_verified` all passed on a TDX quote; `false` otherwise. The last two conjuncts matter because the workload replay compares measurements without checking the DCAP signature or the TLS binding: verification does not stop at a failed CPU quote, and `/cpu`, `/docker-compose` and `/info` are public, so a host relaying another VM's genuine quote and compose can reach `authentic_match` on both counts. Both CLIs now print the app-id with its attested/not-attested status in the default output.

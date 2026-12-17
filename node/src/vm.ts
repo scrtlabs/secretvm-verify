@@ -395,7 +395,20 @@ export async function checkSecretVmWithRuntime(
       report.dstack_app_id = dstackAppId;
       report.dstack_app_id_verified = false;
     }
-    const workloadResult = await runtime.verifyWorkload(cpuData, dockerCompose, dockerFilesInput, dstackAppId);
+    // dstack VMs also measure which KMS released their keys. Only the VM's
+    // event log has that value; the RTMR3 replay checks it.
+    let runtimeEvents = "";
+    if (dstackAppId) {
+      try {
+        const eventsResp = await runtime.fetch(`${baseUrl}/runtime-events`);
+        if (eventsResp.ok) runtimeEvents = await eventsResp.text();
+      } catch {
+        /* no /runtime-events endpoint — no key-provider event */
+      }
+    }
+    const workloadResult = await runtime.verifyWorkload(
+      cpuData, dockerCompose, dockerFilesInput, dstackAppId, runtimeEvents,
+    );
     checks.workload_binding_verified = workloadResult.status === "authentic_match";
     // Raise the provenance flag only when the app-id is genuinely proven for
     // *this* endpoint. Each conjunct closes a distinct hole:

@@ -12,7 +12,8 @@ import {
     extractDstackAppId,
 } from "./workload.js";
 import { calculateRtmr3 } from "./rtmr.js";
-import { checkTdxCpuAttestation } from "./tdx.js";
+import { findMatchingArtifacts } from "./artifacts.js";
+import { checkTdxCpuAttestation, parseTdxQuoteFields } from "./tdx.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEST_DATA = resolve(__dirname, "../../test-data");
@@ -185,6 +186,70 @@ describe("verifyTdxWorkload with dstack_app_id", () => {
     it("an empty app-id keeps the old-schema match", async () => {
         const r = await verifyTdxWorkload(dockerQuote, dockerCompose, undefined, "");
         assert.equal(r.status, "authentic_match");
+    });
+});
+
+describe("verifyTdxWorkload with a key-provider event", () => {
+    // Captured from a small/prod v0.0.38-beta.4 VM that got its keys from a dstack
+    // KMS: compose, /runtime-events, /info app-id and the RTMR3 in its quote.
+    const compose = readFileSync(`${TEST_DATA}/dstack_key_provider_compose.yaml`, "utf8");
+    const events = readFileSync(`${TEST_DATA}/dstack_key_provider_runtime_events.json`, "utf8");
+    const APP_ID = "8D16bE659240976E22CD552866Cec330915C2685";
+    const payload = Buffer.from(JSON.parse(events)[3].payload, "base64");
+
+    it("reproduces the RTMR3 of the captured VM", () => {
+        const rootfs = "fa881e2e25d73a9fe4cb8405dcb63e3ab1497842f8db2f6e0edfece71a8edaa5";
+        assert.equal(
+            calculateRtmr3(compose, rootfs, undefined, APP_ID, payload),
+            "a39422d075f5b7b095f8e010d0ceb744d5ac910b22e1e9e94f32f09fa55daf30e186e6d984020d76b77ceab165f1758b",
+        );
+    });
+
+    // verifyTdxWorkload does not check the signature, so a bundled quote can carry
+    // another RTMR3: the one its own image would have after the same events.
+    const raw = Buffer.from(dockerQuote.trim(), "hex");
+    const { mrtd, rtmr0, rtmr1, rtmr2 } = parseTdxQuoteFields(dockerQuote);
+    const row = findMatchingArtifacts(mrtd, rtmr0, rtmr1, rtmr2)[0]!;
+    Buffer.from(calculateRtmr3(compose, row.rootfs_data, undefined, APP_ID, payload), "hex").copy(raw, 520);
+    const quote = raw.toString("hex");
+
+    const verify = (c: string, e?: string, appId = APP_ID) => verifyTdxWorkload(quote, c, undefined, appId, e);
+    const editEvents = (edit: (list: any[]) => any) => {
+        const list = JSON.parse(events);
+        return JSON.stringify(edit(list) ?? list);
+    };
+    const b64 = (s: string) => Buffer.from(s).toString("base64");
+
+    it("matches and reports the KMS the VM measured", async () => {
+        const r = await verify(compose, events);
+        assert.equal(r.status, "authentic_match");
+        assert.equal(r.key_provider?.name, "kms");
+        assert.ok(compose.includes(`x-secretvm-kms-root-pubkey: ${r.key_provider?.id}`));
+    });
+
+    it("does not match when the event is missing, malformed or names another KMS", async () => {
+        const changed = [
+            undefined,
+            "<html>404</html>",
+            "{}",
+            "[null]",
+            editEvents((l) => l.slice(0, 3)),
+            editEvents((l) => { l[3].payload = b64('{"name":"kms","id":"00"}'); }),
+            editEvents((l) => { l[3].payload = b64("not json"); }),
+        ];
+        for (const e of changed) {
+            const r = await verify(compose, e);
+            assert.equal(r.status, "authentic_mismatch", String(e));
+            assert.equal(r.key_provider, undefined);
+        }
+    });
+
+    it("takes nothing but the key provider from the log", async () => {
+        // A log that agrees with a tampered compose or another app-id proves nothing.
+        assert.equal((await verify(compose + "\n# tampered", events)).status, "authentic_mismatch");
+        assert.equal((await verify(compose, events, "00".repeat(20))).status, "authentic_mismatch");
+        const onlyKeyProvider = editEvents((l) => l.slice(3));
+        assert.equal((await verify(compose, onlyKeyProvider)).status, "authentic_match");
     });
 });
 

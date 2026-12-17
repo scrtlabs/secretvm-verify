@@ -390,8 +390,19 @@ def check_secret_vm(
             report["dstack_app_id"] = dstack_app_id
             report["dstack_app_id_verified"] = False
 
+        # dstack VMs also measure which KMS released their keys. Only the VM's
+        # event log has that value; the RTMR3 replay checks it.
+        runtime_events = ""
+        if dstack_app_id:
+            try:
+                events_resp = pkg.requests.get(f"{base_url}/runtime-events", timeout=15, verify=True)
+                events_resp.raise_for_status()
+                runtime_events = events_resp.text
+            except Exception:
+                pass  # no /runtime-events endpoint -- no key-provider event
+
         workload_result = pkg.verify_workload(
-            cpu_data, docker_compose, docker_files, docker_files_sha256, dstack_app_id,
+            cpu_data, docker_compose, docker_files, docker_files_sha256, dstack_app_id, runtime_events,
         )
         checks["workload_binding_verified"] = workload_result.status == "authentic_match"
         # Raise the provenance flag only when the app-id is genuinely proven for
@@ -421,6 +432,8 @@ def check_secret_vm(
             "artifacts_ver": workload_result.artifacts_ver,
             "env": workload_result.env,
         }
+        if workload_result.key_provider:
+            report["workload"]["key_provider"] = workload_result.key_provider
         report["docker_compose"] = docker_compose
         if workload_result.status == "authentic_mismatch":
             errors.append("Workload mismatch: VM is authentic but docker-compose does not match")

@@ -6,6 +6,7 @@ import {
     fetchCpuQuote,
     fetchDockerCompose,
     fetchInfo,
+    fetchRuntimeEvents,
     isVmUrl,
     parseServiceBaseUrl,
 } from "./url.js";
@@ -71,6 +72,45 @@ async function fetchDstackAppId(url: string): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
+// dstack key provider
+// ---------------------------------------------------------------------------
+
+/** The KMS that released the VM's keys, as the guest measured it into RTMR3. */
+export interface KeyProvider {
+    name: string;
+    /** For a dstack KMS: its root CA public key (SubjectPublicKeyInfo DER, hex). */
+    id: string;
+}
+
+/**
+ * Pull the `key-provider` event out of a VM's /runtime-events JSON. Every other
+ * RTMR3 input is known to the verifier, so only this one is read from the log.
+ * It is untrusted until a replay that includes it reproduces the quote's RTMR3.
+ * Returns undefined when there is no well-formed event.
+ */
+function extractKeyProvider(runtimeEventsJson?: string): { payload: Buffer; provider: KeyProvider } | undefined {
+    if (!runtimeEventsJson) return undefined;
+    try {
+        const event = JSON.parse(runtimeEventsJson).find((e: any) => e?.event === "key-provider");
+        const payload = Buffer.from(event.payload, "base64");
+        const { name, id } = JSON.parse(payload.toString("utf8"));
+        if (typeof name === "string" && typeof id === "string") return { payload, provider: { name, id } };
+    } catch {
+        /* no such event, or not an event log */
+    }
+    return undefined;
+}
+
+/** Best-effort fetch of /runtime-events; older VMs do not serve it. */
+async function fetchRuntimeEventsOrEmpty(url: string): Promise<string> {
+    try {
+        return await fetchRuntimeEvents(url);
+    } catch {
+        return "";
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
@@ -86,6 +126,8 @@ export interface WorkloadResult {
     vm_type?: string;
     artifacts_ver?: string;
     env?: string;
+    /** Only set on "authentic_match", when the VM measured which KMS released its keys. */
+    key_provider?: KeyProvider;
 }
 
 // ---------------------------------------------------------------------------
@@ -159,7 +201,8 @@ export async function resolveAmdSevVersion(
  *  2. Find all registry rows matching mrtd+rtmr0..2.
  *  3. If none → not_authentic.
  *  4. For each candidate row: calculate expected RTMR3 from the compose YAML
- *     and the row's rootfs_data, then compare to the quote's rtmr3.
+ *     and the row's rootfs_data, then compare to the quote's rtmr3. If the
+ *     runtime event log names a key provider, that event is included.
  *  5. If any row matches → authentic_match.
  *  6. Otherwise → authentic_mismatch.
  */
@@ -175,16 +218,19 @@ export async function verifyTdxWorkload(
     dockerComposeYaml?: string,
     dockerFilesInput?: DockerFilesInput,
     dstackAppId?: string,
+    runtimeEvents?: string,
 ): Promise<WorkloadResult> {
     let quoteHex: string;
     let compose: string;
     let appId = dstackAppId;
+    let events = runtimeEvents;
     if (isVmUrl(quoteHexOrUrl)) {
         quoteHex = await fetchCpuQuote(quoteHexOrUrl);
         compose = dockerComposeYaml ?? await fetchDockerCompose(quoteHexOrUrl);
         // Newer VMs measure the dstack app-id as RTMR3's first event; fetch it
         // from /info when the caller didn't already supply it.
         if (appId === undefined) appId = await fetchDstackAppId(quoteHexOrUrl);
+        if (appId && events === undefined) events = await fetchRuntimeEventsOrEmpty(quoteHexOrUrl);
     } else {
         quoteHex = quoteHexOrUrl;
         if (!dockerComposeYaml) return { status: "not_authentic" };
@@ -232,9 +278,10 @@ export async function verifyTdxWorkload(
     // Check compose against every candidate entry (different rootfs_data or envs),
     // trying both the raw and HTML-extracted compose (old vs new attest-rest).
     const composeVariants = composeCandidates(compose);
+    const keyProvider = appId ? extractKeyProvider(events) : undefined;
     for (const entry of candidates) {
         for (const variant of composeVariants) {
-            const expected = calculateRtmr3(variant, entry.rootfs_data, dockerFilesSha256, appId);
+            const expected = calculateRtmr3(variant, entry.rootfs_data, dockerFilesSha256, appId, keyProvider?.payload);
             if (expected === quoteRtmr3) {
                 return {
                     status: "authentic_match",
@@ -242,6 +289,7 @@ export async function verifyTdxWorkload(
                     vm_type: entry.vm_type,
                     artifacts_ver: entry.artifacts_ver,
                     env: entry.vm_type,
+                    ...(keyProvider && { key_provider: keyProvider.provider }),
                 };
             }
         }
@@ -476,6 +524,7 @@ export async function verifyWorkload(
     dockerComposeYaml?: string,
     dockerFilesInput?: DockerFilesInput,
     dstackAppId?: string,
+    runtimeEvents?: string,
 ): Promise<WorkloadResult> {
     if (isVmUrl(quoteDataOrUrl)) {
         const quoteData = await fetchCpuQuote(quoteDataOrUrl);
@@ -483,13 +532,16 @@ export async function verifyWorkload(
         // dstack_app_id (RTMR3's first event on newer VMs) only affects TDX.
         const appId = dstackAppId ?? await fetchDstackAppId(quoteDataOrUrl);
         const type = detectCpuQuoteType(quoteData);
-        if (type === "TDX") return verifyTdxWorkload(quoteData, compose, dockerFilesInput, appId);
+        if (type === "TDX") {
+            const events = runtimeEvents ?? (appId ? await fetchRuntimeEventsOrEmpty(quoteDataOrUrl) : "");
+            return verifyTdxWorkload(quoteData, compose, dockerFilesInput, appId, events);
+        }
         if (type === "SEV-SNP") return verifySevWorkload(quoteData, compose, dockerFilesInput);
         return { status: "not_authentic" };
     }
     if (!dockerComposeYaml) return { status: "not_authentic" };
     const type = detectCpuQuoteType(quoteDataOrUrl);
-    if (type === "TDX") return verifyTdxWorkload(quoteDataOrUrl, dockerComposeYaml, dockerFilesInput, dstackAppId);
+    if (type === "TDX") return verifyTdxWorkload(quoteDataOrUrl, dockerComposeYaml, dockerFilesInput, dstackAppId, runtimeEvents);
     if (type === "SEV-SNP") return verifySevWorkload(quoteDataOrUrl, dockerComposeYaml, dockerFilesInput);
     return { status: "not_authentic" };
 }

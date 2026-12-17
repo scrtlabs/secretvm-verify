@@ -69,6 +69,7 @@ function replayRtmr(history: string[]): string {
  *     2. compose-hash     payload = SHA-256 of docker-compose bytes
  *     3. os-image-hash    payload = rootfs_data bytes
  *     4. docker-files-hash payload = SHA-256 of docker-files archive (when provided)
+ *     5. key-provider     payload = which KMS released the VM's keys (when provided)
  *
  * Both then accumulate `mr = SHA-384(mr || entry)` from 48 zero bytes.
  */
@@ -77,6 +78,7 @@ export function calculateRtmr3(
     rootfsData: string,
     dockerFilesSha256?: string,
     dstackAppId?: string,
+    keyProviderPayload?: Buffer,
 ): string {
     // Hash raw bytes directly (no YAML normalization) — matches portal's Buffer path
     const composeBuffer =
@@ -93,6 +95,7 @@ export function calculateRtmr3(
             dstackEventDigest("os-image-hash", hexToBuf(rootfsHex)),
         ];
         if (dfHex) log.push(dstackEventDigest("docker-files-hash", hexToBuf(dfHex)));
+        if (keyProviderPayload) log.push(dstackEventDigest("key-provider", keyProviderPayload));
         return replayRtmr(log);
     }
 

@@ -343,6 +343,8 @@ There are two RTMR3 measurement schemes; the verifier picks between them by whet
 - **attest-tool** (original images, no app-id): each event extends RTMR3 with the **raw hash** — `sha256(compose)`, then `rootfs_data`, then `sha256(docker-files)` if present.
 - **dstack-util** (newer dstack/gramine images, app-id present): each event extends RTMR3 with a **dstack event digest** `sha384(LE32(0x08000001) ‖ ":" ‖ name ‖ ":" ‖ payload)`, for events `app-id`, `compose-hash`, `os-image-hash`, and `docker-files-hash` (when present).
 
+`v0.0.38-beta.4` and newer dstack VMs also measure a last event, `key-provider`, which names the KMS that released their keys. The verifier reads it from `GET /runtime-events`; for offline verification pass a saved response. Everything else in that log is ignored, because the verifier already knows the other values. On a match the result carries `key_provider` (`name`, and `id`: for a dstack KMS, its root CA public key as hex DER). Verification accepts any KMS, so compare `id` with the one you expect. It is proven only when the whole verification passes, like `dstack_app_id`.
+
 When `/info` is absent or the id is empty (older images), the attest-tool scheme applies. Pass `dstack_app_id` explicitly (or `--dstack-app-id <hex>` on the CLI) for offline verification of a dstack VM.
 
 **Parameters:**
@@ -508,10 +510,12 @@ Commands:
   --gpu <file|--vm url>             Verify an NVIDIA GPU attestation
   --resolve-version, -rv <file|--vm url>
                                     Resolve SecretVM version from TDX or AMD SEV-SNP quote
-  --verify-workload, -vw <file|--vm url> [--compose <file>] [--docker-files <tar> | --docker-files-sha256 <hex>] [--dstack-app-id <hex>]
+  --verify-workload, -vw <file|--vm url> [--compose <file>] [--docker-files <tar> | --docker-files-sha256 <hex>] [--dstack-app-id <hex>] [--runtime-events <file>]
                                     Verify workload against a docker-compose (fetched from VM if --vm).
                                     --dstack-app-id supplies the dstack app-id (RTMR3's first event on
                                     newer VMs) for offline verification; fetched from /info with --vm.
+                                    --runtime-events supplies a saved /runtime-events response, needed
+                                    offline when the VM measured its key provider.
   --check-agent <id> --chain <name>
                                     Resolve and verify an ERC-8004 agent on-chain
   --agent <file>                    Verify an ERC-8004 agent from a metadata JSON file

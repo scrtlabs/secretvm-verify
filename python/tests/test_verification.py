@@ -911,6 +911,65 @@ class TestVerifyTdxWorkload:
         assert "authentic SecretVM" in out
 
 
+class TestKeyProviderEvent:
+    """A small/prod v0.0.38-beta.4 VM that got its keys from a dstack KMS: its
+    compose, /runtime-events, /info app-id and the RTMR3 in its quote."""
+
+    COMPOSE = (FIXTURES_DIR / "dstack_key_provider_compose.yaml").read_text()
+    EVENTS = (FIXTURES_DIR / "dstack_key_provider_runtime_events.json").read_text()
+    APP_ID = "8D16bE659240976E22CD552866Cec330915C2685"
+
+    def _rtmr3(self, rootfs):
+        from secretvm.verify.workload import _calculate_rtmr3, _extract_key_provider
+        payload, _ = _extract_key_provider(self.EVENTS)
+        return _calculate_rtmr3(self.COMPOSE, rootfs, None, self.APP_ID, payload)
+
+    def test_reproduces_the_rtmr3_of_the_captured_vm(self):
+        rootfs = "fa881e2e25d73a9fe4cb8405dcb63e3ab1497842f8db2f6e0edfece71a8edaa5"
+        assert self._rtmr3(rootfs) == (
+            "a39422d075f5b7b095f8e010d0ceb744d5ac910b22e1e9e94f32f09fa55daf30e186e6d984020d76b77ceab165f1758b"
+        )
+
+    @pytest.fixture
+    def quote(self, docker_quote):
+        # verify_tdx_workload does not check the signature, so a bundled quote can
+        # carry another RTMR3: the one its own image would have after these events.
+        from secretvm.verify.workload import _find_matching_artifacts
+        raw = bytearray(bytes.fromhex(docker_quote.strip()))
+        mrtd, *rtmrs = (bytes(raw[i:i + 48]).hex() for i in (184, 376, 424, 472))
+        row = _find_matching_artifacts(mrtd, *rtmrs)[0]
+        raw[520:568] = bytes.fromhex(self._rtmr3(row["rootfs_data"]))
+        return raw.hex()
+
+    def _verify(self, quote, compose=COMPOSE, events=EVENTS, app_id=APP_ID):
+        return verify_tdx_workload(quote, compose, None, None, app_id, events)
+
+    def test_matches_and_reports_the_kms(self, quote):
+        r = self._verify(quote)
+        assert r.status == "authentic_match"
+        assert r.key_provider["name"] == "kms"
+        assert f"x-secretvm-kms-root-pubkey: {r.key_provider['id']}" in self.COMPOSE
+
+    def test_missing_malformed_or_other_kms_does_not_match(self, quote):
+        import base64
+        log = json.loads(self.EVENTS)
+
+        def provider(payload):
+            return json.dumps(log[:3] + [{"event": "key-provider", "payload": base64.b64encode(payload).decode()}])
+
+        for events in (None, "<html>404</html>", "{}", "[null]", json.dumps(log[:3]),
+                       provider(b'{"name":"kms","id":"00"}'), provider(b"not json")):
+            r = self._verify(quote, events=events)
+            assert r.status == "authentic_mismatch", events
+            assert r.key_provider is None
+
+    def test_takes_nothing_but_the_key_provider_from_the_log(self, quote):
+        assert self._verify(quote, compose=self.COMPOSE + "\n# tampered").status == "authentic_mismatch"
+        assert self._verify(quote, app_id="00" * 20).status == "authentic_mismatch"
+        only_key_provider = json.dumps(json.loads(self.EVENTS)[3:])
+        assert self._verify(quote, events=only_key_provider).status == "authentic_match"
+
+
 class TestCheckTdxCpuAttestationDockerQuote:
     """Crypto verification using the docker-check quote file."""
 
