@@ -35,7 +35,8 @@ jobs:
 
       - name: Upgrade npm for OIDC trusted publishing
         # The Node 20 runner ships npm 10.x; OIDC trusted publishing needs >= 11.5.1.
-        run: npm install -g npm@latest
+        # npm 12 does not run on Node 20.
+        run: npm install -g npm@11
 
       - run: npm ci
 
