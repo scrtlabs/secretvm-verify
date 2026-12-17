@@ -4,6 +4,8 @@ All notable changes to `secretvm-verify` (both the Node and Python packages) are
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-17
+
 ### Added
 
 - **Support for VMs that measure their key provider.** From `v0.0.38-beta.4`, a dstack VM extends RTMR3 with a fifth event, `key-provider`, after a KMS releases its keys, so these VMs failed the workload check. The verifier now reads that event from `GET /runtime-events`, adds it to the replay and reports it as `key_provider` in the workload result. No other event is taken from the log, so a VM with a missing, extra or changed event still fails. Any KMS is accepted: compare `key_provider.id` with the one you expect. The Node CLI prints it and takes `--runtime-events <file>` for offline checks. Mirrored in Node and Python.
